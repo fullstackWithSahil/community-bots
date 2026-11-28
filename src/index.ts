@@ -1,60 +1,171 @@
-import { io, Socket } from "socket.io-client";
 import { EventEmitter } from "node:events";
-import { MessageType } from "./types";
+import { io, type ManagerOptions, type Socket, type SocketOptions } from "socket.io-client";
+import type {
+    AddReactionInput, BotClientEvents, BotClientOptions, BotIdentity, BotPermission,
+    DeleteMessageInput, EditMessageInput, MessageType, SendMessageInput,
+} from "./types";
+
+const DEFAULT_SOCKET_URL = "http://localhost:1000";
+const DEFAULT_API_URL = "https://community-workers.fullstackwithsahil.workers.dev";
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 export class BotClient extends EventEmitter {
-  private socket: Socket | null = null;
-  
-  login() {
-    this.socket = io("http://localhost:1000");
+    private socket: Socket | null = null;
+    private identity: BotIdentity | null = null;
+    private readonly token: string;
+    private readonly options: Required<Pick<BotClientOptions, "socketUrl" | "apiUrl" | "timeoutMs">> & Pick<BotClientOptions, "socketOptions">;
 
-    this.socket.on("connect", () => {
-      console.log("Connected to server");
+    constructor(botToken: string, options: BotClientOptions = {}) {
+        super();
+        if (!botToken.trim()) throw new TypeError("A bot token is required.");
+        this.token = botToken.trim();
+        this.options = {
+            socketUrl: options.socketUrl ?? DEFAULT_SOCKET_URL,
+            apiUrl: (options.apiUrl ?? DEFAULT_API_URL).replace(/\/$/, ""),
+            timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+            socketOptions: options.socketOptions,
+        };
+    }
 
-      this.emit("ready");
-    });
+    override on<K extends keyof BotClientEvents>(event: K, listener: (...args: BotClientEvents[K]) => void): this { return super.on(event, listener); }
+    override once<K extends keyof BotClientEvents>(event: K, listener: (...args: BotClientEvents[K]) => void): this { return super.once(event, listener); }
+    override emit<K extends keyof BotClientEvents>(event: K, ...args: BotClientEvents[K]): boolean { return super.emit(event, ...args); }
 
-    this.socket.on("receiveMessage", (message) => {
-      console.log(message)
-      this.emit("messageCreate", message);
-    });
+    get bot(): Readonly<BotIdentity> | null { return this.identity; }
+    get connected(): boolean { return this.socket?.connected ?? false; }
 
-    this.socket.on("receiveEditMessage", (message) => {
-      console.log(message)
-      this.emit("messageUpdate", message);
-    });
+    async login(): Promise<BotIdentity> {
+        if (this.connected && this.identity) return this.identity;
+        this.identity = await this.validateToken();
+        const socketOptions = this.options.socketOptions as Partial<ManagerOptions & SocketOptions> | undefined;
+        const socket = io(this.options.socketUrl, {
+            ...socketOptions,
+            autoConnect: false,
+            auth: { ...(socketOptions?.auth as Record<string, unknown> | undefined), botToken: this.token },
+        });
+        this.socket = socket;
+        this.attachListeners(socket);
 
-    this.socket.on("receiveDeleteMessage", (messageId) => {
-      console.log(messageId)
-      this.emit("messageDelete", messageId);
-    });
+        return await new Promise<BotIdentity>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                socket.disconnect();
+                reject(new Error(`Socket connection timed out after ${this.options.timeoutMs}ms.`));
+            }, this.options.timeoutMs);
+            socket.once("connect", () => {
+                clearTimeout(timeout);
+                const identity = this.requireIdentity();
+                this.emit("ready", identity);
+                resolve(identity);
+            });
+            socket.once("connect_error", (cause: Error) => {
+                clearTimeout(timeout);
+                const error = new Error(`Unable to connect to the community socket: ${cause.message}`, { cause });
+                if (this.listenerCount("error") > 0) this.emit("error", error);
+                reject(error);
+            });
+            socket.connect();
+        });
+    }
 
-    this.socket.on("sendReaction", (reaction) => {
-      console.log(reaction)
-      this.emit("reactionAdd", reaction);
-    });
+    joinRoom(chatId: string): this {
+        this.requirePermission("read_messages");
+        this.assertCommunityRoom(chatId);
+        this.requireSocket().emit("joinRoom", { chat: chatId, isBot: true, botToken: this.token });
+        return this;
+    }
 
-    this.socket.on("connect_error", (error) => {
-      console.error("Connection error:", error.message);
-    });
+    leaveRoom(chatId: string): this {
+        this.assertCommunityRoom(chatId);
+        this.requireSocket().emit("leaveRoom", chatId);
+        return this;
+    }
 
-    this.socket.on("disconnect", (reason) => {
-      this.emit("disconnect", reason);
-    });
-  }
+    sendMessage(input: SendMessageInput): MessageType {
+        this.requirePermission("send_messages");
+        this.assertCommunityRoom(input.chatId);
+        if (!input.content.trim()) throw new TypeError("Message content cannot be empty.");
+        const identity = this.requireIdentity();
+        const message: MessageType = {
+            id: crypto.randomUUID(), chatId: input.chatId, community: identity.community,
+            sender: identity.id, name: identity.name, profile: input.profile ?? "",
+            content: input.content, createdAt: new Date().toISOString(), type: input.type ?? "text",
+            reply: input.reply ?? null, replyTo: input.replyTo ?? null, tier: input.tier ?? "basic",
+            reactions: [], fileName: input.fileName, size: input.size,
+        };
+        this.requireSocket().emit("sendMessage", message);
+        return message;
+    }
 
-  joinRoom(chatId: string) {
-    if (!this.socket) return;
-    this.socket.emit("joinRoom",chatId);
-    console.log("room joinde")
-  }
+    editMessage(input: EditMessageInput): this {
+        this.requirePermission("manage_messages");
+        this.assertCommunityRoom(input.chatId);
+        if (!input.content.trim()) throw new TypeError("Message content cannot be empty.");
+        this.requireSocket().emit("editMessage", input);
+        return this;
+    }
 
-  sendMessage(message:MessageType) {
-    if (!this.socket) return;
-    this.socket.emit("sendMessage", message);
-  }
+    deleteMessage(input: DeleteMessageInput): this {
+        this.requirePermission("manage_messages");
+        this.assertCommunityRoom(input.chatId);
+        this.requireSocket().emit("deleteMessage", input);
+        return this;
+    }
 
-  disconnect() {
-    this.socket?.disconnect();
-  }
+    addReaction(input: AddReactionInput): this {
+        this.requirePermission("send_messages");
+        this.assertCommunityRoom(input.chatId);
+        if (!input.emoji.trim()) throw new TypeError("Reaction emoji cannot be empty.");
+        this.requireSocket().emit("addReaction", { ...input, botId: this.requireIdentity().id });
+        return this;
+    }
+
+    hasPermission(permission: BotPermission): boolean { return this.identity?.permissions.includes(permission) ?? false; }
+    disconnect(): void { this.socket?.disconnect(); this.socket = null; }
+
+    private async validateToken(): Promise<BotIdentity> {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
+        try {
+            const response = await fetch(`${this.options.apiUrl}/public/bots/validate`, {
+                method: "POST", headers: { Authorization: `Bearer ${this.token}` }, signal: controller.signal,
+            });
+            const result = await response.json() as { success?: boolean; message?: string; data?: BotIdentity };
+            if (!response.ok || !result.success || !result.data) throw new Error(result.message ?? `Bot validation failed with status ${response.status}.`);
+            return result.data;
+        } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") throw new Error(`Bot validation timed out after ${this.options.timeoutMs}ms.`, { cause: error });
+            throw error;
+        } finally { clearTimeout(timeout); }
+    }
+
+    private attachListeners(socket: Socket): void {
+        socket.on("receiveMessage", (message: MessageType) => this.emit("messageCreate", message));
+        socket.on("receiveEditMessage", (message: MessageType) => this.emit("messageUpdate", message));
+        socket.on("receiveDeleteMessage", (messageId: string) => this.emit("messageDelete", messageId));
+        socket.on("sendReaction", (reaction: AddReactionInput & Record<string, unknown>) => this.emit("reactionAdd", reaction));
+        socket.on("disconnect", (reason: string) => this.emit("disconnect", reason));
+    }
+
+    private requireSocket(): Socket {
+        if (!this.socket?.connected) throw new Error("The bot is not connected. Call and await login() first.");
+        return this.socket;
+    }
+    private requireIdentity(): BotIdentity {
+        if (!this.identity) throw new Error("The bot is not authenticated. Call and await login() first.");
+        return this.identity;
+    }
+    private requirePermission(permission: BotPermission): void {
+        if (!this.hasPermission(permission)) throw new Error(`The bot does not have the '${permission}' permission.`);
+    }
+    private assertCommunityRoom(chatId: string): void {
+        if (!chatId.trim()) throw new TypeError("A chat ID is required.");
+        const community = this.requireIdentity().community;
+        if (!chatId.startsWith(`${community}:`)) throw new Error(`Room '${chatId}' does not belong to the bot's community.`);
+    }
 }
+
+export type {
+    AddReactionInput, BotClientEvents, BotClientOptions, BotIdentity, BotPermission,
+    DeleteMessageInput, EditMessageInput, MessageReply, MessageType, Reaction, SendMessageInput,
+} from "./types";
+export { BOT_PERMISSIONS } from "./types";

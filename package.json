@@ -1,6 +1,6 @@
 {
   "name": "whiteowl",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A typescript library for building community bots on trywhiteowl",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -27,7 +27,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
-    "dev":"node src/index.ts"
+    "dev": "tsup --watch"
   },
   "license": "MIT",
   "devDependencies": {
