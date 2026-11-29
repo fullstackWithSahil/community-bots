@@ -4,6 +4,7 @@ import type {
     AddReactionInput, BotClientEvents, BotClientOptions, BotIdentity, BotPermission,
     DeleteMessageInput, EditMessageInput, MessageType, SendMessageInput,
 } from "./types";
+import axios from "axios";
 
 const DEFAULT_SOCKET_URL = "http://localhost:1000";
 const DEFAULT_API_URL = "https://community-workers.fullstackwithsahil.workers.dev";
@@ -80,7 +81,7 @@ export class BotClient extends EventEmitter {
         return this;
     }
 
-    sendMessage(input: SendMessageInput): MessageType {
+    async sendMessage(input: SendMessageInput): Promise<MessageType> {
         this.requirePermission("send_messages");
         this.assertCommunityRoom(input.chatId);
         if (!input.content.trim()) throw new TypeError("Message content cannot be empty.");
@@ -92,22 +93,31 @@ export class BotClient extends EventEmitter {
             reply: input.reply ?? null, replyTo: input.replyTo ?? null, tier: input.tier ?? "basic",
             reactions: [], fileName: input.fileName, size: input.size,
         };
-        this.requireSocket().emit("sendMessage", message);
-        return message;
+      const data = await axios.post(`${this.options.apiUrl}/bots/dev`, message, {
+          headers: { Authorization: `Bearer ${this.token}` },
+      })
+      this.requireSocket().emit("sendMessage", message);
+      return data.data.message as MessageType;
     }
 
-    editMessage(input: EditMessageInput): this {
+    async editMessage(input: EditMessageInput): Promise<this> {
         this.requirePermission("manage_messages");
         this.assertCommunityRoom(input.chatId);
         if (!input.content.trim()) throw new TypeError("Message content cannot be empty.");
-        this.requireSocket().emit("editMessage", input);
+        const data = await axios.post(`${this.options.apiUrl}/bots/dev`, input, {
+            headers: { Authorization: `Bearer ${this.token}` },
+        })
+        this.requireSocket().emit("editMessage", data.data.message);
         return this;
     }
 
-    deleteMessage(input: DeleteMessageInput): this {
+    async deleteMessage(input: DeleteMessageInput): Promise<this> {
         this.requirePermission("manage_messages");
         this.assertCommunityRoom(input.chatId);
-        this.requireSocket().emit("deleteMessage", input);
+        const data = await axios.post(`${this.options.apiUrl}/bots/dev`, input, {
+            headers: { Authorization: `Bearer ${this.token}` },
+        })
+        this.requireSocket().emit("deleteMessage", data.data.message);
         return this;
     }
 
