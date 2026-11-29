@@ -19,12 +19,12 @@ const bot = new BotClient(process.env.WHITEOWL_BOT_TOKEN!, {
 
 bot.on("messageCreate", (message) => {
   if (message.content === "!hello") {
-    bot.sendMessage({ chatId: message.chatId, content: "Hello!" });
+    void bot.sendMessage({ chatId: message.chatId, content: "Hello!" });
   }
 });
 
 await bot.login();
-bot.joinRoom("2:general");
+await bot.joinRoom("2:general");
 ```
 
 `login()` validates the token with the Communities Worker before opening the Socket.IO connection. Disabled bots and rerolled tokens are rejected.
@@ -45,14 +45,15 @@ Pass `socketUrl` for production deployments. The localhost default is intended f
 ## Methods
 
 - `await login()` — validates the token and connects.
-- `joinRoom("communityId:channel")` / `leaveRoom(...)` — manages room membership.
-- `sendMessage(...)` — requires `send_messages`.
-- `editMessage(...)` / `deleteMessage(...)` — require `manage_messages`.
-- `addReaction(...)` — requires `send_messages`.
+- `await joinRoom("communityId:channel")` / `leaveRoom(...)` — manages room membership.
+- `await sendMessage(...)` — persists and then broadcasts; requires `send_messages`.
+- `await editMessage(...)` / `await deleteMessage(...)` — persist before broadcasting; require `manage_messages`.
+- `await addReaction(...)` — persists before broadcasting; requires `send_messages`.
 - `hasPermission(...)` — checks a permission returned by token validation.
 - `disconnect()` — closes the socket.
 
 Actions throw when the bot is disconnected, lacks permission, or targets a room outside its assigned community.
+Message actions resolve only after the Communities Worker successfully writes the change to D1.
 
 ## Events
 

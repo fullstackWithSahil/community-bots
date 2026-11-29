@@ -13,6 +13,14 @@ const mocks = vi.hoisted(() => {
             return socket;
         }),
         emit: vi.fn(),
+        timeout: vi.fn(() => socket),
+        emitWithAck: vi.fn(async (event: string, payload: Record<string, unknown>) => ({
+            success: true,
+            message: undefined as string | undefined,
+            data: event === "sendMessage"
+                ? { id: "saved-id", community: "2", sender: "bot-id", name: "Helper", createdAt: "2026-11-29T00:00:00.000Z", reactions: [], ...payload }
+                : payload,
+        })),
         connect: vi.fn(() => {
             socket.connected = true;
             for (const listener of listeners.get("connect") ?? []) listener();
@@ -55,17 +63,24 @@ describe("BotClient", () => {
     test("joins the bot community with the token", async () => {
         const bot = new BotClient("bot_token");
         await bot.login();
-        bot.joinRoom("2:general");
-        expect(mocks.socket.emit).toHaveBeenCalledWith("joinRoom", { chat: "2:general", isBot: true, botToken: "bot_token" });
+        await bot.joinRoom("2:general");
+        expect(mocks.socket.emitWithAck).toHaveBeenCalledWith("joinRoom", { chat: "2:general", isBot: true });
     });
 
-    // test("builds and sends a bot message", async () => {
-    //     const bot = new BotClient("bot_token");
-    //     await bot.login();
-    //     const message = bot.sendMessage({ chatId: "2:general", content: "Hello" });
-    //     expect(message).toContain({ content: "Hello" });
-    //     expect(mocks.socket.emit).toHaveBeenCalledWith("sendMessage", message);
-    // });
+    test("returns the message saved by the server", async () => {
+        const bot = new BotClient("bot_token");
+        await bot.login();
+        const message = await bot.sendMessage({ chatId: "2:general", content: "Hello" });
+        expect(message).toMatchObject({ id: "saved-id", content: "Hello", sender: "bot-id" });
+        expect(mocks.socket.emitWithAck).toHaveBeenCalledWith("sendMessage", expect.objectContaining({ chatId: "2:general", content: "Hello" }));
+    });
+
+    test("surfaces database failures instead of broadcasting success", async () => {
+        const bot = new BotClient("bot_token");
+        await bot.login();
+        mocks.socket.emitWithAck.mockResolvedValueOnce({ success: false, message: "Database write failed", data: {} });
+        await expect(bot.sendMessage({ chatId: "2:general", content: "Hello" })).rejects.toThrow("Database write failed");
+    });
 
     test("forwards received socket messages as typed events", async () => {
         const bot = new BotClient("bot_token");
@@ -80,7 +95,7 @@ describe("BotClient", () => {
     test("rejects rooms from another community", async () => {
         const bot = new BotClient("bot_token");
         await bot.login();
-        expect(() => bot.joinRoom("3:general")).toThrow("does not belong to the bot's community");
+        await expect(bot.joinRoom("3:general")).rejects.toThrow("does not belong to the bot's community");
     });
 
     test("rejects invalid tokens", async () => {
