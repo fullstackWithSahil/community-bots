@@ -49,6 +49,9 @@ Pass `socketUrl` for production deployments. The localhost default is intended f
 - `await sendMessage(...)` — persists and then broadcasts; requires `send_messages`.
 - `await editMessage(...)` / `await deleteMessage(...)` — persist before broadcasting; require `manage_messages`.
 - `await addReaction(...)` — persists before broadcasting; requires `send_messages`.
+- `await createChannel(name)` — creates a channel; requires `manage_channels`.
+- `await renameChannel(currentName, newName)` / `await updateChannelName(...)` — renames a channel and moves its stored message history; requires `manage_channels`.
+- `await banMember(memberId)` / `await unbanMember(memberId)` — moderates a community member and broadcasts the live state change; requires `manage_members`.
 - `hasPermission(...)` — checks a permission returned by token validation.
 - `disconnect()` — closes the socket.
 
@@ -57,6 +60,6 @@ Message actions resolve only after the Communities Worker successfully writes th
 
 ## Events
 
-`ready`, `messageCreate`, `messageUpdate`, `messageDelete`, `reactionAdd`, `disconnect`, and `error` are fully typed.
+`ready`, `messageCreate`, `messageUpdate`, `messageDelete`, `reactionAdd`, `memberBan`, `memberUnban`, `bannedMembersSync`, `disconnect`, and `error` are fully typed.
 
 Bot tokens are reusable credentials. Store them outside source control, and reroll a token from Community Settings if it is exposed.

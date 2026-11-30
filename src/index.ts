@@ -11,9 +11,11 @@ import type {
     BotClientOptions,
     BotIdentity,
     BotPermission,
+    ChannelMutationResult,
     DeleteMessageInput,
     EditMessageInput,
     MessageType,
+    MemberModerationResult,
     SendMessageInput,
 } from "./types";
 
@@ -172,6 +174,40 @@ export class BotClient extends EventEmitter {
         return this;
     }
 
+    async createChannel(name: string): Promise<ChannelMutationResult> {
+        this.requirePermission("manage_channels");
+        if (!name.trim()) throw new TypeError("A channel name is required.");
+        return await this.botRequest<ChannelMutationResult>("/bots/community/channels", {
+            method: "POST",
+            body: JSON.stringify({ name }),
+        });
+    }
+
+    async renameChannel(currentName: string, newName: string): Promise<ChannelMutationResult> {
+        this.requirePermission("manage_channels");
+        if (!currentName.trim() || !newName.trim()) throw new TypeError("Current and new channel names are required.");
+        return await this.botRequest<ChannelMutationResult>("/bots/community/channels", {
+            method: "PATCH",
+            body: JSON.stringify({ currentName, newName }),
+        });
+    }
+
+    async updateChannelName(currentName: string, newName: string): Promise<ChannelMutationResult> {
+        return await this.renameChannel(currentName, newName);
+    }
+
+    async banMember(memberId: string): Promise<MemberModerationResult> {
+        this.requirePermission("manage_members");
+        if (!memberId.trim()) throw new TypeError("A member ID is required.");
+        return await this.emitWithAck<MemberModerationResult>("banMember", { memberId });
+    }
+
+    async unbanMember(memberId: string): Promise<MemberModerationResult> {
+        this.requirePermission("manage_members");
+        if (!memberId.trim()) throw new TypeError("A member ID is required.");
+        return await this.emitWithAck<MemberModerationResult>("unbanMember", { memberId });
+    }
+
     hasPermission(permission: BotPermission): boolean {
         return this.identity?.permissions.includes(permission) ?? false;
     }
@@ -218,6 +254,35 @@ export class BotClient extends EventEmitter {
         }
     }
 
+    private async botRequest<T>(path: string, init: RequestInit): Promise<T> {
+        this.requireIdentity();
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
+        try {
+            const response = await fetch(`${this.options.apiUrl}${path}`, {
+                ...init,
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${this.token}`,
+                    ...init.headers,
+                },
+                signal: controller.signal,
+            });
+            const result = await response.json() as { success?: boolean; message?: string; data?: T };
+            if (!response.ok || !result.success || result.data === undefined) {
+                throw new Error(result.message ?? `Bot request failed with status ${response.status}.`);
+            }
+            return result.data;
+        } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") {
+                throw new Error(`Bot request timed out after ${this.options.timeoutMs}ms.`, { cause: error });
+            }
+            throw error;
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
     private attachListeners(socket: Socket): void {
         socket.on("receiveMessage", (message: MessageType) =>
             this.emit("messageCreate", message),
@@ -232,6 +297,11 @@ export class BotClient extends EventEmitter {
             "sendReaction",
             (reaction: AddReactionInput & Record<string, unknown>) =>
                 this.emit("reactionAdd", reaction),
+        );
+        socket.on("sendban", (memberId: string) => this.emit("memberBan", memberId));
+        socket.on("sendunban", (memberId: string) => this.emit("memberUnban", memberId));
+        socket.on("bannedMembersSync", (memberIds: string[]) =>
+            this.emit("bannedMembersSync", memberIds),
         );
         socket.on("disconnect", (reason: string) =>
             this.emit("disconnect", reason),
@@ -284,10 +354,13 @@ export type {
     BotClientOptions,
     BotIdentity,
     BotPermission,
+    ChannelMutationResult,
+    CommunityState,
     DeleteMessageInput,
     EditMessageInput,
     MessageReply,
     MessageType,
+    MemberModerationResult,
     Reaction,
     SendMessageInput,
 } from "./types";

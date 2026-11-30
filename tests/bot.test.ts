@@ -19,7 +19,9 @@ const mocks = vi.hoisted(() => {
             message: undefined as string | undefined,
             data: event === "sendMessage"
                 ? { id: "saved-id", community: "2", sender: "bot-id", name: "Helper", createdAt: "2026-11-29T00:00:00.000Z", reactions: [], ...payload }
-                : payload,
+                : event === "banMember" || event === "unbanMember"
+                  ? { ...payload, banned: event === "banMember", community: { id: 2 } }
+                  : payload,
         })),
         connect: vi.fn(() => {
             socket.connected = true;
@@ -37,7 +39,7 @@ import { BotClient } from "../src";
 
 const identity = {
     id: "bot-id", name: "Helper", community: "2", organization: "org-id",
-    permissions: ["read_messages", "send_messages", "manage_messages"] as const,
+    permissions: ["read_messages", "send_messages", "manage_messages", "manage_members", "manage_channels"] as const,
 };
 
 describe("BotClient", () => {
@@ -80,6 +82,37 @@ describe("BotClient", () => {
         await bot.login();
         mocks.socket.emitWithAck.mockResolvedValueOnce({ success: false, message: "Database write failed", data: {} });
         await expect(bot.sendMessage({ chatId: "2:general", content: "Hello" })).rejects.toThrow("Database write failed");
+    });
+
+    test("creates and renames channels through the authenticated API", async () => {
+        const bot = new BotClient("bot_token", { apiUrl: "https://api.example.com" });
+        await bot.login();
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+            success: true,
+            data: { channel: "announcements", community: { id: 2, chats: ["general", "announcements"] } },
+        }), { status: 201, headers: { "Content-Type": "application/json" } }));
+        await expect(bot.createChannel("announcements")).resolves.toMatchObject({ channel: "announcements" });
+        expect(fetch).toHaveBeenLastCalledWith("https://api.example.com/bots/community/channels", expect.objectContaining({
+            method: "POST",
+            body: JSON.stringify({ name: "announcements" }),
+        }));
+
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+            success: true,
+            data: { previousName: "announcements", channel: "news", community: { id: 2, chats: ["general", "news"] } },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+        await expect(bot.updateChannelName("announcements", "news")).resolves.toMatchObject({ channel: "news" });
+    });
+
+    test("bans and unbans members through the authenticated API", async () => {
+        const bot = new BotClient("bot_token", { apiUrl: "https://api.example.com" });
+        await bot.login();
+        for (const banned of [true, false]) {
+            const result = banned ? await bot.banMember("user-1") : await bot.unbanMember("user-1");
+            expect(result).toMatchObject({ memberId: "user-1", banned });
+        }
+        expect(mocks.socket.emitWithAck).toHaveBeenCalledWith("banMember", { memberId: "user-1" });
+        expect(mocks.socket.emitWithAck).toHaveBeenCalledWith("unbanMember", { memberId: "user-1" });
     });
 
     test("forwards received socket messages as typed events", async () => {

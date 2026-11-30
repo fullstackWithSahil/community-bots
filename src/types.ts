@@ -28,12 +28,34 @@ export type SendMessageInput = {
 export type EditMessageInput = { id: string; chatId: string; content: string };
 export type DeleteMessageInput = { id: string; chatId: string };
 export type AddReactionInput = { messageId: string; chatId: string; emoji: string };
+export type CommunityState = {
+    id: number;
+    name: string | null;
+    chats: string[] | null;
+    members: string[] | null;
+    bannedMembers: string[] | null;
+    adminMembers: string[] | null;
+    [key: string]: unknown;
+};
+export type ChannelMutationResult = {
+    channel: string;
+    previousName?: string;
+    community: CommunityState;
+};
+export type MemberModerationResult = {
+    memberId: string;
+    banned: boolean;
+    community: CommunityState;
+};
 export type BotClientEvents = {
     ready: [identity: BotIdentity];
     messageCreate: [message: MessageType];
     messageUpdate: [message: MessageType];
     messageDelete: [messageId: string];
     reactionAdd: [reaction: AddReactionInput & Record<string, unknown>];
+    memberBan: [memberId: string];
+    memberUnban: [memberId: string];
+    bannedMembersSync: [memberIds: string[]];
     disconnect: [reason: string];
     error: [error: Error];
 };
